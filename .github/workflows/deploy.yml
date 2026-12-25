@@ -23,7 +23,6 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ [invalid URL]_url }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
