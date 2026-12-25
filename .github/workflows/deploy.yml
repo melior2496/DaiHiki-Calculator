@@ -1,0 +1,130 @@
+name: Build & Deploy (Web + Windows Desktop)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy-web:
+    name: Test & Deploy Web (GitHub Pages)
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ [invalid URL]_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (with wasm32 & clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests & clippy
+        run: |
+          cargo test --all-targets
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Install Dioxus CLI (dx 0.7)
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall dioxus-cli@0.7.10 --locked -y --force || cargo install dioxus-cli --version 0.7.10 --locked
+
+      - name: Build Web Release (base_path = DaiHiki-Calculator)
+        run: |
+          dx bundle --platform web --release
+
+      - name: Prepare GitHub Pages static bundle (SPA 404 & .nojekyll)
+        run: |
+          PUB_DIR="target/dx/daihiki-calculator/release/web/public"
+          if [ ! -d "$PUB_DIR" ]; then
+            echo "Expected public directory not found: $PUB_DIR"
+            find target/dx -maxdepth 5
+            exit 1
+          fi
+          cp "$PUB_DIR/index.html" "$PUB_DIR/404.html"
+          touch "$PUB_DIR/.nojekyll"
+          ls -la "$PUB_DIR"
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: target/dx/daihiki-calculator/release/web/public
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  build-windows:
+    name: Build & Release Windows Desktop (.exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Windows single .exe (Dioxus Desktop)
+        shell: pwsh
+        run: |
+          cargo build --release --no-default-features --features desktop
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/release/daihiki-calculator.exe" "dist/DaiHiki-Calculator-windows-x64.exe"
+
+      - name: Upload Windows .exe to Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DaiHiki-Calculator-windows-x64
+          path: dist/DaiHiki-Calculator-windows-x64.exe
+          if-no-files-found: error
+
+      - name: Determine Release Tag
+        id: tag
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            "release_tag=$env:GITHUB_REF_NAME" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "release_name=DaiHiki Calculator $env:GITHUB_REF_NAME" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "release_tag=latest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "release_name=DaiHiki Calculator (Latest)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Publish Windows .exe to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.release_tag }}
+          name: ${{ steps.tag.outputs.release_name }}
+          body: |
+            アニメ制作進行向け「台引き（mm/px・BGサイズ）計算機」Windows向け単一実行ファイル（Dioxus Desktop）です。
+
+            - `DaiHiki-Calculator-windows-x64.exe` をダウンロードしてそのまま起動できます（WebView2利用・外部アセット不要）。
+            - Web版: https://melior2496.github.io/DaiHiki-Calculator/
+          files: dist/DaiHiki-Calculator-windows-x64.exe
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
